@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use this work, please cite the accompanying paper."
+title: "Visibility & Visibility Heuristic Path Planning"
+type: software
+authors:
+  - family-names: Ibrahim
+    given-names: Ibrahim
+repository-code: "https://github.com/IbrahimSquared/visibility-heuristic-path-planner"
+license: Apache-2.0
+preferred-citation:
+  type: conference-paper
+  title: "An Efficient Solution to the 2D Visibility Problem in Cartesian Grid Maps and its Application in Heuristic Path Planning"
+  authors:
+    - family-names: Ibrahim
+      given-names: Ibrahim
+    - family-names: Gillis
+      given-names: Joris
+    - family-names: Decré
+      given-names: Wilm
+    - family-names: Swevers
+      given-names: Jan
+  collection-title: "2024 IEEE International Conference on Robotics and Automation (ICRA)"
+  year: 2024
+  start: 7027
+  end: 7033
+  doi: "10.1109/ICRA57147.2024.10611529"
