@@ -79,8 +79,12 @@ def main():
         acc = {k: [] for k in PAT}
         exact = True
         for _ in range(reps(n)):
-            out = subprocess.run([EXE, "benchmark", path], cwd=REPO, capture_output=True,
-                                 text=True).stdout
+            r = subprocess.run([EXE, "benchmark", path], cwd=REPO, capture_output=True,
+                               text=True)
+            out = r.stdout
+            if r.returncode != 0:
+                print(f"[series] n={n}: benchmark exited {r.returncode}\n{(out + r.stderr)[-800:]}")
+                sys.exit(1)
             for k, p in PAT.items():
                 m = re.search(p, out)
                 if not m:

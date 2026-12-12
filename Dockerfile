@@ -18,6 +18,8 @@
 ####   planner on the bundled maze/lab images vs. grid A* baselines (docker/maze_eval.py);
 ####   paper's MATLAB f_comparison_to_a_star.m (10 random 100x100 maps) under Octave
 ####   (docker/octave/). Results (CSV, PNG, logs) are copied to /out.
+#### PASS requires every planner repetition to reach the goal; the strict Bresenham collision
+#### check of the planner segments is reported separately (informative, not a pass criterion).
 #### Options: -e DEMO_SKIP_OCTAVE=1, -e DEMO_MAX_GRID=2000 (largest grid in the size series).
 ####
 #### Interactive shell:

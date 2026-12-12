@@ -4,7 +4,17 @@ images and compare against grid baselines computed here on the same free-space m
 (pixel red channel == 255, exactly as environment::loadImage does):
 
   * A* 8-connected (octile metric; optimal on the 8-connected grid graph)
-  * Theta* (any-angle A*, Bresenham line-of-sight; near-optimal Euclidean any-angle path)
+  * Theta* (any-angle A*; line of sight = Bresenham line through free cells with no
+    diagonal step between two diagonally touching blocked cells; near-optimal Euclidean
+    any-angle path)
+
+Two separate results are reported per map:
+  * goal reached: every `solve` repetition exits 0, prints an execution time and a path
+    length, does not hit max_iter, and its cameFrom/lightSources chain runs from start to
+    goal. Any failed repetition fails the map (and the script exits 1).
+  * strict collision check (informative, does not fail the script): every straight
+    segment between consecutive waypoints has no occupied cell on its Bresenham line and
+    no corner squeeze (same policy as the Theta* line of sight).
 
 The paper (Sec. IV) only reports the 322x322 maze solve time (51 ms, i7-9750H) and states
 that the planner is distance sub-optimal vs. any-angle planners; it has no A*/Theta* table
@@ -93,45 +103,42 @@ def pick(rule, free, lab, comp):
     return int(xs[i]), int(ys[i])
 
 
-def los(free, a, b):
-    """Bresenham line of sight through free cells (same test as tests/solver_regression.cpp)."""
+def bresenham_check(free, a, b):
+    """Walk the Bresenham line a->b. Returns (occupied, squeezes): the number of occupied
+    cells on the line, and the number of diagonal steps that pass between two diagonally
+    touching occupied cells (both orthogonal neighbours of the step blocked). The second
+    count applies the same no-corner-cutting policy as the 8-connected A* below."""
     x, y = a
     dx, dy = abs(b[0] - x), abs(b[1] - y)
     sx = 1 if x < b[0] else -1
     sy = 1 if y < b[1] else -1
-    err = dx - dy
+    err, occ, sq = dx - dy, 0, 0
     while True:
-        if not free[y, x]:
-            return False
+        occ += not free[y, x]
         if x == b[0] and y == b[1]:
-            return True
+            return occ, sq
         e2 = 2 * err
-        if e2 > -dy:
+        mx, my = e2 > -dy, e2 < dx
+        if mx and my and not free[y, x + sx] and not free[y + sy, x]:
+            sq += 1
+        if mx:
             err -= dy
             x += sx
-        if e2 < dx:
+        if my:
             err += dx
             y += sy
+
+
+def los(free, a, b):
+    """Line of sight for Theta*: every cell on the Bresenham line a->b is free and no
+    diagonal step squeezes between two diagonally touching blocked cells (no corner
+    cutting, as in astar8)."""
+    return bresenham_check(free, a, b) == (0, 0)
 
 
 def blocked_cells(free, a, b):
-    """Number of occupied cells on the Bresenham line a->b."""
-    x, y = a
-    dx, dy = abs(b[0] - x), abs(b[1] - y)
-    sx = 1 if x < b[0] else -1
-    sy = 1 if y < b[1] else -1
-    err, n = dx - dy, 0
-    while True:
-        n += not free[y, x]
-        if x == b[0] and y == b[1]:
-            return n
-        e2 = 2 * err
-        if e2 > -dy:
-            err -= dy
-            x += sx
-        if e2 < dx:
-            err += dx
-            y += sy
+    """(occupied cells, corner squeezes) on the Bresenham line a->b."""
+    return bresenham_check(free, a, b)
 
 
 NB = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
@@ -245,8 +252,30 @@ def planner_path(repo, free, end):
     return path[::-1]
 
 
+def run_solve(cfg, free, s, g):
+    """One `solve` run. Returns (ok, reason, time_us, length, path, stdout)."""
+    r = subprocess.run([EXE, "solve", cfg], cwd=REPO, capture_output=True, text=True)
+    out = r.stdout + r.stderr
+    mt = re.search(r"Execution time in us: (\d+)", out)
+    ml = re.search(r"Path length: ([0-9.eE+-]+)", out)
+    if r.returncode != 0:
+        return False, f"exit code {r.returncode}", None, None, [], out
+    if "Max iters hit" in out or "No valid next light-source" in out:
+        return False, "no solution (max_iter or no candidate)", None, None, [], out
+    if not mt or not ml:
+        return False, "no execution time / path length printed", None, None, [], out
+    try:
+        path = planner_path(REPO, free, g)
+    except Exception as e:  # missing/corrupt output files
+        return False, f"cannot read path: {e}", None, None, [], out
+    if path[0] != tuple(s) or path[-1] != tuple(g):
+        return False, f"path ends {path[0]}->{path[-1]} != {s}->{g}", None, None, path, out
+    return True, "", int(mt.group(1)), float(ml.group(1)), path, out
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
+    nreps = int(os.environ.get("MAZE_REPS", "5"))
     rows = []
     for image, srule, erule in CASES:
         ipath = os.path.join(REPO, "images", image)
@@ -262,65 +291,84 @@ def main():
         g = erule if isinstance(erule, tuple) else pick(erule, free, lab, comp)
         assert free[s[1], s[0]] and free[g[1], g[0]] and lab[g[1], g[0]] == comp, (image, s, g)
 
-        cfg = os.path.join(OUT, f"maze_{os.path.splitext(image)[0]}.config")
+        stem = os.path.splitext(image)[0]
+        cfg = os.path.join(OUT, f"maze_{stem}.config")
         write_cfg(cfg, ipath, s, g)
-        times, out = [], ""
-        for rep in range(int(os.environ.get("MAZE_REPS", "5"))):
-            r = subprocess.run([EXE, "solve", cfg], cwd=REPO, capture_output=True, text=True)
-            out = r.stdout
-            m = re.search(r"Execution time in us: (\d+)", out)
-            if not m:
-                break
-            times.append(int(m.group(1)))
-        with open(os.path.join(OUT, f"solve_{os.path.splitext(image)[0]}.log"), "w") as f:
-            f.write(out)
-        m = re.search(r"Path length: ([0-9.eE+-]+)", out)
-        if not times or not m:
-            print(f"[maze] {image}: planner FAILED\n{out[-600:]}")
-            rows.append(dict(map=image, size=f"{nx}x{ny}", start=s, end=g, vis_len="nan",
-                             vis_ms="nan", waypoints=0, ends_ok=False, collision_free=False,
+        # Every repetition is checked; a single failed repetition fails the map.
+        times, lengths, fails, path, log = [], [], [], [], []
+        for rep in range(nreps):
+            ok, why, t_us, vlen, p, out = run_solve(cfg, free, s, g)
+            log.append(f"===== repetition {rep + 1}/{nreps}: {'OK' if ok else 'FAILED: ' + why}\n{out}")
+            if ok:
+                times.append(t_us)
+                lengths.append(vlen)
+                path = p
+            else:
+                fails.append(f"rep {rep + 1}: {why}")
+        if len(set(lengths)) > 1:
+            fails.append(f"path length differs between repetitions: {sorted(set(lengths))}")
+        with open(os.path.join(OUT, f"solve_{stem}.log"), "w") as f:
+            f.write("".join(log))
+        goal = not fails and len(times) == nreps
+        if not goal:
+            print(f"[maze] {image}: goal NOT reached in all {nreps} repetitions: {fails}\n"
+                  f"{log[-1][-600:]}", flush=True)
+            rows.append(dict(map=image, size=f"{nx}x{ny}", start=s, end=g, reps=nreps,
+                             reps_ok=len(times), goal_reached=False, vis_len="nan",
+                             vis_ms="nan", waypoints=0, strict_collision_free=False,
                              astar8_len="nan", theta_len="nan", gap_theta_pct="nan"))
             continue
-        vlen = float(m.group(1))
-        path = planner_path(REPO, free, g)
-        ok_ends = path[0] == tuple(s) and path[-1] == tuple(g)
-        nblk = [blocked_cells(free, a, b) for a, b in zip(path, path[1:])]
-        cfree = ok_ends and sum(nblk) == 0
-        segs_blk, cells_blk = sum(1 for n in nblk if n), sum(nblk)
+        vlen = lengths[-1]
+        chk = [blocked_cells(free, a, b) for a, b in zip(path, path[1:])]
+        cells_blk = sum(c for c, _ in chk)
+        squeezes = sum(q for _, q in chk)
+        segs_blk = sum(1 for c, q in chk if c or q)
+        cfree = segs_blk == 0
         rlen = sum(math.hypot(a[0] - b[0], a[1] - b[1]) for a, b in zip(path, path[1:]))
         try:
             shutil.copyfile(os.path.join(REPO, "output/ResultingPath.png"),
-                       os.path.join(OUT, f"path_{os.path.splitext(image)[0]}.png"))
+                            os.path.join(OUT, f"path_{stem}.png"))
         except OSError:
             pass
         t0 = time.time(); a8, _ = astar8(free, tuple(s), tuple(g)); ta = time.time() - t0
-        t0 = time.time(); th, _ = thetastar(free, tuple(s), tuple(g)); tt = time.time() - t0
-        row = dict(map=image, size=f"{nx}x{ny}", start=s, end=g, vis_len=f"{vlen:.1f}",
+        t0 = time.time(); th, thp = thetastar(free, tuple(s), tuple(g)); tt = time.time() - t0
+        # self-check: the Theta* path itself must pass the same strict test
+        th_ok = bool(thp) and all(blocked_cells(free, a, b) == (0, 0)
+                                  for a, b in zip(thp, thp[1:]))
+        row = dict(map=image, size=f"{nx}x{ny}", start=s, end=g, reps=nreps,
+                   reps_ok=len(times), goal_reached=True, vis_len=f"{vlen:.1f}",
                    vis_ms=f"{np.median(times)/1000:.2f}", waypoints=len(path) - 2,
-                   ends_ok=ok_ends, collision_free=cfree, segs_blocked=segs_blk,
-                   cells_blocked=cells_blk, astar8_len=f"{a8:.1f}", theta_len=f"{th:.1f}",
+                   strict_collision_free=cfree, segs_blocked=segs_blk,
+                   cells_blocked=cells_blk, corner_squeezes=squeezes,
+                   astar8_len=f"{a8:.1f}", theta_len=f"{th:.1f}", theta_strict_ok=th_ok,
                    gap_theta_pct=f"{100*(vlen-th)/th:+.1f}",
                    py_astar8_s=f"{ta:.2f}", py_theta_s=f"{tt:.2f}")
         rows.append(row)
-        print(f"[maze] {image} {nx}x{ny} start={s} end={g}: visibility planner len={vlen:.1f} "
-              f"(recomputed {rlen:.1f}), median solve {np.median(times)/1000:.2f} ms over "
-              f"{len(times)} runs, {len(path)-2} intermediate waypoints, endpoints ok={ok_ends}, "
-              f"Bresenham-collision-free={cfree} ({segs_blk}/{len(path)-1} segments touch "
-              f"{cells_blk} occupied cells); "
-              f"A*8 len={a8:.1f}; Theta* len={th:.1f}; gap vs Theta*={100*(vlen-th)/th:+.1f}%",
-              flush=True)
-    keys = ["map", "size", "start", "end", "vis_len", "vis_ms", "waypoints", "ends_ok",
-            "collision_free", "segs_blocked", "cells_blocked",
-            "astar8_len", "theta_len", "gap_theta_pct", "py_astar8_s", "py_theta_s"]
+        print(f"[maze] {image} {nx}x{ny} start={s} end={g}: goal reached in {len(times)}/{nreps} "
+              f"repetitions; len={vlen:.1f} (recomputed {rlen:.1f}), median solve "
+              f"{np.median(times)/1000:.2f} ms, {len(path)-2} intermediate waypoints; "
+              f"strict collision check {'PASS' if cfree else 'FAIL'} ({segs_blk}/{len(path)-1} "
+              f"segments: {cells_blk} occupied cells, {squeezes} corner squeezes); "
+              f"A*8 len={a8:.1f}; Theta* len={th:.1f} (strict check {'ok' if th_ok else 'FAIL'}); "
+              f"gap vs Theta*={100*(vlen-th)/th:+.1f}%", flush=True)
+    keys = ["map", "size", "start", "end", "reps", "reps_ok", "goal_reached", "vis_len",
+            "vis_ms", "waypoints", "strict_collision_free", "segs_blocked", "cells_blocked",
+            "corner_squeezes", "astar8_len", "theta_len", "theta_strict_ok", "gap_theta_pct",
+            "py_astar8_s", "py_theta_s"]
     with open(os.path.join(OUT, "maze_results.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=keys, restval="")
         w.writeheader()
         w.writerows(rows)
-    bad = [r["map"] for r in rows if not r.get("ends_ok")]
-    print(f"[maze] {len(rows) - len(bad)}/{len(rows)} maps solved (path start->goal found); "
-          f"strictly collision-free (Bresenham): {sum(bool(r['collision_free']) for r in rows)}"
-          f"/{len(rows)}" + (f"; failed: {bad}" if bad else ""))
-    sys.exit(1 if bad else 0)
+    bad = [r["map"] for r in rows if not r["goal_reached"]]
+    th_bad = [r["map"] for r in rows if r["goal_reached"] and not r["theta_strict_ok"]]
+    n_strict = sum(bool(r["strict_collision_free"]) for r in rows)
+    print(f"[maze] goal reached (all {nreps} repetitions): {len(rows) - len(bad)}/{len(rows)} maps"
+          + (f"; failed: {bad}" if bad else ""))
+    print(f"[maze] strict Bresenham collision check passed (no occupied cell, no corner "
+          f"squeeze): {n_strict}/{len(rows)} maps (informative, not a pass/fail criterion)")
+    if th_bad:
+        print(f"[maze] Theta* baseline path failed its own line-of-sight check: {th_bad}")
+    sys.exit(1 if bad or th_bad else 0)
 
 
 if __name__ == "__main__":
