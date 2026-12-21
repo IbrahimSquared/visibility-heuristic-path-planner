@@ -48,6 +48,20 @@ mkdir -p output
 
 The resulting visibility field is saved as `output/standAloneVisibility.png`.
 
+### Docker and independent replication
+
+[Enric Cervera](https://github.com/ecervera) contributed this Docker setup as part of [OpenSourceRoboticsRepos](https://github.com/OpenSourceRoboticsRepos). If you have Docker, you can skip the local build and run the demo from the repository root.
+
+```sh
+docker build -t visplanner:demo .
+mkdir -p output/replication
+docker run --rm --cpus=3 -v "$PWD/output/replication:/out" visplanner:demo
+```
+
+The demo runs the regression tests, benchmarks the three visibility kernels against raycasting, compares the planner with A* and Theta* on seven maps, and runs the MATLAB comparison in GNU Octave.
+
+Logs, plots and CSV files go to `output/replication/`. The demo reports goal reachability and collision checks separately. See the [replication log](docker/REPLICATION_LOG.md) for results and limitations.
+
 ## Execution modes
 
 Run the executable from the repository root. Running it without arguments starts the path planner using `config/settings.config`.
